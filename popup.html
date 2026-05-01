@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>DevMind Settings</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      width: 280px;
+      padding: 14px;
+      margin: 0;
+      background: #0f0f12;
+      color: #e8e8ec;
+    }
+    h1 {
+      font-size: 14px;
+      margin: 0 0 12px;
+      letter-spacing: 0.5px;
+    }
+    label {
+      display: block;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: #8a8a93;
+      margin: 10px 0 6px;
+    }
+    label:first-of-type { margin-top: 0; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      background: #1a1a20;
+      color: #e8e8ec;
+      border: 1px solid #2a2a33;
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+    input:focus {
+      outline: none;
+      border-color: #7c5cff;
+    }
+    button {
+      margin-top: 12px;
+      width: 100%;
+      padding: 8px 12px;
+      background: #7c5cff;
+      color: #fff;
+      border: 0;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #8e72ff; }
+    .status {
+      margin-top: 8px;
+      font-size: 11px;
+      color: #5fd17a;
+      min-height: 14px;
+    }
+  </style>
+</head>
+<body>
+  <h1>DevMind Settings</h1>
+  <label for="apiKey">Anthropic API Key</label>
+  <input type="password" id="apiKey" placeholder="sk-ant-..." />
+  <label for="openaiKey">OpenAI API Key</label>
+  <input type="password" id="openaiKey" placeholder="sk-..." />
+  <button id="save">Save</button>
+  <div class="status" id="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>
