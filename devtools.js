@@ -3,6 +3,9 @@
 
 const networkRequests = [];
 const consoleLogs = [];
+const MAX_SOURCE_FILES = 120;
+const MAX_SOURCE_FILE_CHARS = 300000;
+const MAX_TOTAL_SOURCE_CHARS = 2000000;
 
 // ── Network capture ──────────────────────────────────────────────────────────
 chrome.devtools.network.onRequestFinished.addListener((request) => {
@@ -110,6 +113,68 @@ chrome.devtools.panels.create(
             );
           });
         },
+        getSourceFiles: () => {
+          return new Promise((resolve) => {
+            chrome.devtools.inspectedWindow.getResources((resources) => {
+              const candidates = resources
+                .filter(isTextSourceResource)
+                .slice(0, MAX_SOURCE_FILES);
+              const files = [];
+              let totalChars = 0;
+
+              if (candidates.length === 0) {
+                resolve(files);
+                return;
+              }
+
+              let pending = candidates.length;
+              candidates.forEach((resource) => {
+                resource.getContent((content, encoding) => {
+                  try {
+                    const text = typeof content === "string" ? content : "";
+                    const remaining = Math.max(0, MAX_TOTAL_SOURCE_CHARS - totalChars);
+                    const maxChars = Math.min(MAX_SOURCE_FILE_CHARS, remaining);
+                    const captured = text.slice(0, maxChars);
+                    totalChars += captured.length;
+
+                    files.push({
+                      url: resource.url,
+                      type: resource.type,
+                      encoding: encoding || "",
+                      content: captured,
+                      contentLength: text.length,
+                      truncated: captured.length < text.length,
+                    });
+                  } finally {
+                    pending -= 1;
+                    if (pending === 0) resolve(files);
+                  }
+                });
+              });
+            });
+          });
+        },
+        getSourceManifest: () => {
+          return new Promise((resolve) => {
+            chrome.devtools.inspectedWindow.getResources((resources) => {
+              resolve(resources
+                .filter(isTextSourceResource)
+                .slice(0, MAX_SOURCE_FILES)
+                .map((resource) => ({
+                  url: resource.url,
+                  type: resource.type,
+                })));
+            });
+          });
+        },
+        openSourceResource: (url, lineNumber = 1) => {
+          return new Promise((resolve) => {
+            const zeroBasedLine = Math.max(0, Number(lineNumber || 1) - 1);
+            chrome.devtools.panels.openResource(url, zeroBasedLine, (result) => {
+              resolve(result || null);
+            });
+          });
+        },
         evalInPage: (code) => {
           return new Promise((resolve, reject) => {
             chrome.devtools.inspectedWindow.eval(code, (result, error) => {
@@ -122,3 +187,10 @@ chrome.devtools.panels.create(
     });
   }
 );
+
+function isTextSourceResource(resource) {
+  const type = String(resource.type || "").toLowerCase();
+  const url = String(resource.url || "").toLowerCase();
+  if (["document", "script", "stylesheet"].includes(type)) return true;
+  return /\.(js|mjs|cjs|ts|tsx|jsx|css|html|map)(\?|#|$)/.test(url);
+}

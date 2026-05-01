@@ -9,14 +9,24 @@ const state = {
   openaiKey: "",
   model: "claude-opus-4-7",
   showSettings: false,
-  showNetworkDrawer: false,
+  activeContextView: null,
+  contextViewData: null,
+  contextViewLoading: false,
+  contextViewError: "",
   focusedItem: null,  // network request or element the user right-clicked
   networkRequests: [],
   networkCount: 0,
+  sourceFiles: [],
+  sourceManifest: [],
+  sourceCount: 0,
+  loadingHint: "",
 };
 
-// Get context bridge from devtools.js
-const ctx = window.__devmindContext;
+// Get context bridge from devtools.js. The DevTools panel can attach this
+// after panel.js loads, so resolve it at call time instead of caching it.
+function getContextBridge() {
+  return window.__devmindContext;
+}
 
 // ── Load saved settings ───────────────────────────────────────────────────────
 chrome.storage.local.get(["apiKey", "openaiKey", "model"], (data) => {
@@ -30,9 +40,13 @@ chrome.storage.local.get(["apiKey", "openaiKey", "model"], (data) => {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === "NETWORK_UPDATE") {
     state.networkCount = msg.count;
-    state.networkRequests = ctx?.getNetworkRequests() || [];
-    renderContextBar();
-    if (state.showNetworkDrawer) renderNetworkDrawer();
+    state.networkRequests = getContextBridge()?.getNetworkRequests() || [];
+    if (state.activeContextView === "network") {
+      state.contextViewData = state.networkRequests;
+      render();
+    } else {
+      refreshContextBar();
+    }
   }
 });
 
@@ -47,8 +61,8 @@ function render() {
       ${state.messages.length === 0 ? renderEmptyState() : state.messages.map(renderMessage).join("")}
       ${state.isLoading ? renderTyping() : ""}
     </div>
-    <div class="drawer ${state.showNetworkDrawer ? "open" : ""}" id="netDrawer">
-      ${renderNetworkDrawer()}
+    <div class="drawer ${state.activeContextView ? "open" : ""}" id="contextDrawer">
+      ${renderContextDrawer()}
     </div>
     ${renderInputArea()}
     ${state.showSettings ? renderSettingsModal() : ""}
@@ -86,14 +100,19 @@ function renderHeader() {
 
 function renderContextBar() {
   const netCount = state.networkRequests.length;
+  const sourceCount = state.sourceFiles.length || state.sourceManifest.length || state.sourceCount;
+  const isActive = (view) => state.activeContextView === view;
   return `
     <div class="context-bar" id="contextBar">
-      <div class="ctx-badge ${state.showNetworkDrawer ? "active" : ""}" id="badgeNet">
+      <div class="ctx-badge ${isActive("network") ? "active" : ""}" id="badgeNet">
         🌐 Network <span class="ctx-count ${netCount === 0 ? "zero" : ""}">${netCount}</span>
       </div>
-      <div class="ctx-badge" id="badgeDom">📄 DOM</div>
-      <div class="ctx-badge" id="badgeStorage">💾 Storage</div>
-      <div class="ctx-badge" id="badgeLogs">📋 Console</div>
+      <div class="ctx-badge ${isActive("dom") ? "active" : ""}" id="badgeDom">📄 DOM</div>
+      <div class="ctx-badge ${isActive("storage") ? "active" : ""}" id="badgeStorage">💾 Storage</div>
+      <div class="ctx-badge ${isActive("console") ? "active" : ""}" id="badgeLogs">📋 Console</div>
+      <div class="ctx-badge ${isActive("source") ? "active" : ""}" id="badgeSource">
+        &lt;/&gt; Source <span class="ctx-count ${sourceCount === 0 ? "zero" : ""}">${sourceCount}</span>
+      </div>
     </div>
   `;
 }
@@ -129,6 +148,7 @@ function renderTyping() {
         <div class="typing-dot"></div>
         <div class="typing-dot"></div>
       </div>
+      ${state.loadingHint ? `<div class="typing-hint">${escapeHtml(state.loadingHint)}</div>` : ""}
     </div>
   `;
 }
@@ -158,15 +178,53 @@ function renderEmptyState() {
   `;
 }
 
-function renderNetworkDrawer() {
-  const requests = ctx?.getNetworkRequests() || [];
+function renderContextDrawer() {
+  if (!state.activeContextView) return "";
+
+  const titleByView = {
+    network: "Network Requests",
+    dom: "DOM Snapshot",
+    storage: "Local Storage",
+    console: "Console Logs",
+    source: "Source Files",
+  };
+
+  if (state.contextViewLoading) {
+    return `
+      <div class="drawer-header">
+        <span>${titleByView[state.activeContextView]}</span>
+        <button class="btn-ghost" id="btnCloseDrawer" style="padding:2px 8px;font-size:10px;">✕</button>
+      </div>
+      <div class="drawer-empty">Loading...</div>
+    `;
+  }
+
+  if (state.contextViewError) {
+    return `
+      <div class="drawer-header">
+        <span>${titleByView[state.activeContextView]}</span>
+        <button class="btn-ghost" id="btnCloseDrawer" style="padding:2px 8px;font-size:10px;">✕</button>
+      </div>
+      <div class="drawer-empty error">${escapeHtml(state.contextViewError)}</div>
+    `;
+  }
+
+  if (state.activeContextView === "network") return renderNetworkDrawer(state.contextViewData || []);
+  if (state.activeContextView === "dom") return renderDomDrawer(state.contextViewData || "");
+  if (state.activeContextView === "storage") return renderStorageDrawer(state.contextViewData || {});
+  if (state.activeContextView === "console") return renderConsoleDrawer(state.contextViewData || []);
+  if (state.activeContextView === "source") return renderSourceDrawer(state.contextViewData || []);
+  return "";
+}
+
+function renderNetworkDrawer(requests) {
   if (requests.length === 0) {
     return `
       <div class="drawer-header">
         <span>Network Requests</span>
         <button class="btn-ghost" id="btnCloseDrawer" style="padding:2px 8px;font-size:10px;">✕</button>
       </div>
-      <div style="padding:12px 16px;font-family:var(--mono);font-size:11px;color:var(--muted);">No requests captured yet. Reload the page with DevTools open.</div>
+      <div class="drawer-empty">No requests captured yet. Reload the page with DevTools open.</div>
     `;
   }
   return `
@@ -186,6 +244,99 @@ function renderNetworkDrawer() {
           </div>
         `;
       }).join("")}
+    </div>
+  `;
+}
+
+function renderDomDrawer(domSnapshot) {
+  return `
+    <div class="drawer-header">
+      <span>DOM Snapshot</span>
+      <button class="btn-ghost" id="btnCloseDrawer" style="padding:2px 8px;font-size:10px;">✕</button>
+    </div>
+    <pre class="drawer-code">${escapeHtml(truncateText(domSnapshot || "No DOM snapshot available.", 12000))}</pre>
+  `;
+}
+
+function renderStorageDrawer(storage) {
+  const entries = Object.entries(storage);
+  if (entries.length === 0) {
+    return `
+      <div class="drawer-header">
+        <span>Local Storage</span>
+        <button class="btn-ghost" id="btnCloseDrawer" style="padding:2px 8px;font-size:10px;">✕</button>
+      </div>
+      <div class="drawer-empty">No localStorage entries found.</div>
+    `;
+  }
+
+  return `
+    <div class="drawer-header">
+      <span>Local Storage</span>
+      <button class="btn-ghost" id="btnCloseDrawer" style="padding:2px 8px;font-size:10px;">✕</button>
+    </div>
+    <div class="kv-list">
+      ${entries.map(([key, value]) => `
+        <div class="kv-row">
+          <div class="kv-key">${escapeHtml(key)}</div>
+          <div class="kv-value">${escapeHtml(truncateText(value, 1000))}</div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderConsoleDrawer(logs) {
+  if (logs.length === 0) {
+    return `
+      <div class="drawer-header">
+        <span>Console Logs</span>
+        <button class="btn-ghost" id="btnCloseDrawer" style="padding:2px 8px;font-size:10px;">✕</button>
+      </div>
+      <div class="drawer-empty">No console logs captured yet.</div>
+    `;
+  }
+
+  return `
+    <div class="drawer-header">
+      <span>Console Logs</span>
+      <button class="btn-ghost" id="btnCloseDrawer" style="padding:2px 8px;font-size:10px;">✕</button>
+    </div>
+    <div class="log-list">
+      ${logs.slice().reverse().map((log) => `
+        <div class="log-row ${logLevelClass(log.level)}">
+          <span class="log-level">${escapeHtml((log.level || "log").toUpperCase())}</span>
+          <span class="log-message">${escapeHtml(truncateText((log.args || []).join(" "), 1200))}</span>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderSourceDrawer(files) {
+  if (files.length === 0) {
+    return `
+      <div class="drawer-header">
+        <span>Source Files</span>
+        <button class="btn-ghost" id="btnCloseDrawer" style="padding:2px 8px;font-size:10px;">✕</button>
+      </div>
+      <div class="drawer-empty">No source files captured yet. Reload the page with DevTools open.</div>
+    `;
+  }
+
+  return `
+    <div class="drawer-header">
+      <span>Source Files — available to the agent</span>
+      <button class="btn-ghost" id="btnCloseDrawer" style="padding:2px 8px;font-size:10px;">✕</button>
+    </div>
+    <div class="source-list">
+      ${files.map((file, index) => `
+        <div class="source-row" data-source-idx="${index}">
+          <span class="source-type">${escapeHtml(file.type || fileExtension(file.url))}</span>
+          <span class="source-url" title="${escapeHtml(file.url)}">${escapeHtml(truncateUrl(file.url))}</span>
+          <span class="source-size">${formatByteCount(file.contentLength || file.content?.length || 0)}${file.truncated ? "+" : ""}</span>
+        </div>
+      `).join("")}
     </div>
   `;
 }
@@ -238,6 +389,8 @@ function renderSettingsModal() {
 
 // ── Bind Events ───────────────────────────────────────────────────────────────
 function bindEvents() {
+  bindContextBarEvents();
+
   // Settings
   document.getElementById("btnSettings")?.addEventListener("click", () => {
     state.showSettings = true; render();
@@ -264,23 +417,18 @@ function bindEvents() {
     chrome.storage.local.set({ model: state.model });
   });
 
-  // Network drawer toggle
-  document.getElementById("badgeNet")?.addEventListener("click", () => {
-    state.showNetworkDrawer = !state.showNetworkDrawer;
-    state.networkRequests = ctx?.getNetworkRequests() || [];
-    render();
-  });
   document.getElementById("btnCloseDrawer")?.addEventListener("click", () => {
-    state.showNetworkDrawer = false; render();
+    closeContextView();
+    render();
   });
 
   // Network row click → focus
   document.querySelectorAll(".net-row").forEach(row => {
     row.addEventListener("click", () => {
       const idx = parseInt(row.dataset.netIdx);
-      const requests = ctx?.getNetworkRequests() || [];
+      const requests = getContextBridge()?.getNetworkRequests() || [];
       state.focusedItem = { type: "network", data: requests[idx] };
-      state.showNetworkDrawer = false;
+      closeContextView();
       render();
     });
   });
@@ -295,6 +443,15 @@ function bindEvents() {
     chip.addEventListener("click", () => {
       const q = chip.dataset.q;
       submitQuestion(q);
+    });
+  });
+
+  document.querySelectorAll(".source-ref").forEach(link => {
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      const index = parseInt(link.dataset.sourceIndex, 10);
+      const line = parseInt(link.dataset.sourceLine, 10) || 1;
+      openSourceReference(index, line);
     });
   });
 
@@ -322,28 +479,180 @@ function bindEvents() {
   }
 }
 
+function bindContextBarEvents() {
+  document.getElementById("badgeNet")?.addEventListener("click", () => {
+    openContextView("network");
+  });
+  document.getElementById("badgeDom")?.addEventListener("click", () => {
+    openContextView("dom");
+  });
+  document.getElementById("badgeStorage")?.addEventListener("click", () => {
+    openContextView("storage");
+  });
+  document.getElementById("badgeLogs")?.addEventListener("click", () => {
+    openContextView("console");
+  });
+  document.getElementById("badgeSource")?.addEventListener("click", () => {
+    openContextView("source");
+  });
+}
+
+function refreshContextBar() {
+  const contextBar = document.getElementById("contextBar");
+  if (!contextBar) return;
+  contextBar.outerHTML = renderContextBar();
+  bindContextBarEvents();
+}
+
+async function openContextView(view) {
+  if (state.activeContextView === view) {
+    closeContextView();
+    render();
+    return;
+  }
+
+  state.activeContextView = view;
+  state.contextViewData = null;
+  state.contextViewError = "";
+  const requestedView = view;
+
+  if (view === "network") {
+    state.networkRequests = getContextBridge()?.getNetworkRequests() || [];
+    state.contextViewData = state.networkRequests;
+    state.contextViewLoading = false;
+    render();
+    return;
+  }
+
+  state.contextViewLoading = true;
+  render();
+
+  let nextData = null;
+  let nextError = "";
+  try {
+    if (view === "dom") {
+      nextData = await (getContextBridge()?.getDOMSnapshot() ?? Promise.resolve(""));
+    } else if (view === "storage") {
+      nextData = await (getContextBridge()?.getLocalStorage() ?? Promise.resolve({}));
+    } else if (view === "console") {
+      nextData = await (getContextBridge()?.getConsoleLogs() ?? Promise.resolve([]));
+    } else if (view === "source") {
+      nextData = await (getContextBridge()?.getSourceFiles() ?? Promise.resolve([]));
+      state.sourceFiles = nextData;
+      state.sourceCount = nextData.length;
+    }
+  } catch (err) {
+    nextError = err?.message || `Unable to load ${view} context.`;
+  } finally {
+    if (state.activeContextView !== requestedView) return;
+    state.contextViewData = nextData;
+    state.contextViewError = nextError;
+    state.contextViewLoading = false;
+    render();
+  }
+}
+
+function closeContextView() {
+  state.activeContextView = null;
+  state.contextViewData = null;
+  state.contextViewLoading = false;
+  state.contextViewError = "";
+}
+
+async function openSourceReference(index, line) {
+  const file = state.sourceFiles[index] || state.sourceManifest[index];
+  if (!file?.url) {
+    state.messages.push({
+      role: "assistant",
+      content: `⚠ Source reference ${index} is not loaded. Open the Source tab, then try the link again.`,
+    });
+    render();
+    return;
+  }
+
+  try {
+    await getContextBridge()?.openSourceResource(file.url, line);
+  } catch (err) {
+    state.messages.push({
+      role: "assistant",
+      content: `⚠ Could not open source file: ${err?.message || "unknown error"}`,
+    });
+    render();
+  }
+}
+
+function shouldLoadSourceForQuestion(question) {
+  if (state.sourceFiles.length > 0) return true;
+  return /\b(source|code|file|function|component|script|bundle|map|where|calls?|called|endpoint|api|request|response|payload|stack|trace)\b/i.test(question);
+}
+
+function shouldIncludeFullDom(question) {
+  return /\b(dom|element|selector|button|input|form|html|markup|render|visible|text)\b/i.test(question);
+}
+
+function trimContextText(value, maxLen) {
+  const text = String(value ?? "");
+  return text.length <= maxLen ? text : text.slice(0, maxLen);
+}
+
+async function getCachedSourceFiles() {
+  if (state.sourceFiles.length > 0) return state.sourceFiles;
+  const files = await (getContextBridge()?.getSourceFiles() ?? Promise.resolve([]));
+  state.sourceFiles = files;
+  state.sourceCount = files.length;
+  return files;
+}
+
+async function getCachedSourceManifest() {
+  if (state.sourceManifest.length > 0) return state.sourceManifest;
+  if (state.sourceFiles.length > 0) {
+    state.sourceManifest = state.sourceFiles.map(({ url, type }) => ({ url, type }));
+    return state.sourceManifest;
+  }
+  const manifest = await (getContextBridge()?.getSourceManifest() ?? Promise.resolve([]));
+  state.sourceManifest = manifest;
+  state.sourceCount = manifest.length;
+  return manifest;
+}
+
 // ── Submit question ───────────────────────────────────────────────────────────
 async function submitQuestion(question) {
   if (!activeKey() || state.isLoading) return;
 
   state.messages.push({ role: "user", content: question });
   state.isLoading = true;
+  state.loadingHint = shouldLoadSourceForQuestion(question)
+    ? "Scanning source-aware context..."
+    : "Scanning page context...";
   render();
 
   try {
+    const shouldIncludeSource = shouldLoadSourceForQuestion(question);
+
     // Gather context
-    const [consoleLogs, domSnapshot, localStorage, pageURL] = await Promise.all([
-      ctx?.getConsoleLogs()    ?? Promise.resolve([]),
-      ctx?.getDOMSnapshot()    ?? Promise.resolve(""),
-      ctx?.getLocalStorage()   ?? Promise.resolve({}),
-      ctx?.getPageURL()        ?? Promise.resolve(""),
+    const [consoleLogs, domSnapshot, localStorage, pageURL, sourceFiles, sourceManifest] = await Promise.all([
+      getContextBridge()?.getConsoleLogs()    ?? Promise.resolve([]),
+      getContextBridge()?.getDOMSnapshot()    ?? Promise.resolve(""),
+      getContextBridge()?.getLocalStorage()   ?? Promise.resolve({}),
+      getContextBridge()?.getPageURL()        ?? Promise.resolve(""),
+      shouldIncludeSource
+        ? getCachedSourceFiles()
+        : Promise.resolve([]),
+      getCachedSourceManifest(),
     ]);
 
+    if (sourceFiles.length > 0) state.sourceFiles = sourceFiles;
+    state.sourceManifest = sourceManifest;
+    state.sourceCount = state.sourceFiles.length || sourceManifest.length;
+
     const context = {
-      networkRequests: ctx?.getNetworkRequests() || [],
+      networkRequests: getContextBridge()?.getNetworkRequests() || [],
       consoleLogs,
-      domSnapshot,
+      domSnapshot: trimContextText(domSnapshot, shouldIncludeFullDom(question) ? 50000 : 12000),
       localStorage,
+      sourceFiles,
+      sourceManifest,
+      sourceFilesAvailable: state.sourceCount,
       pageURL,
       focusedItem: state.focusedItem?.data || null,
     };
@@ -354,6 +663,7 @@ async function submitQuestion(question) {
       apiKey: activeKey(),
       model: state.model,
       userMessage: question,
+      chatHistory: state.messages.slice(-12).map(({ role, content }) => ({ role, content })),
       context,
     });
 
@@ -364,6 +674,7 @@ async function submitQuestion(question) {
     state.messages.push({ role: "assistant", content: `⚠ Error: ${err.message}` });
   } finally {
     state.isLoading = false;
+    state.loadingHint = "";
     render();
   }
 }
@@ -392,6 +703,12 @@ function formatMessageBody(text) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 
+  out = out.replace(/\[\[source:(\d+)(?::(\d+))?(?::(\d+))?\]\]/g, (_, index, line) => {
+    const file = state.sourceFiles[Number(index)] || state.sourceManifest[Number(index)];
+    const label = file?.url ? `${shortFileName(file.url)}:${line || 1}` : `source ${index}:${line || 1}`;
+    return `<a href="#" class="source-ref" data-source-index="${index}" data-source-line="${line || 1}">${escapeHtml(label)}</a>`;
+  });
+
   // Code blocks
   out = out.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) =>
     `<pre><code>${code.trim()}</code></pre>`
@@ -404,6 +721,56 @@ function formatMessageBody(text) {
   out = out.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
 
   return out;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+function truncateText(value, maxLen) {
+  const text = String(value ?? "");
+  if (text.length <= maxLen) return text;
+  return text.slice(0, maxLen) + `\n...[truncated ${text.length - maxLen} chars]`;
+}
+
+function logLevelClass(level) {
+  const normalized = String(level || "log").toLowerCase();
+  return ["log", "warn", "error", "info", "debug"].includes(normalized)
+    ? normalized
+    : "log";
+}
+
+function fileExtension(url) {
+  try {
+    const pathname = new URL(url).pathname;
+    const name = pathname.split("/").pop() || "";
+    const ext = name.includes(".") ? name.split(".").pop() : "";
+    return ext || "file";
+  } catch {
+    const name = String(url || "").split("/").pop() || "";
+    return name.includes(".") ? name.split(".").pop() : "file";
+  }
+}
+
+function shortFileName(url) {
+  try {
+    const pathname = new URL(url).pathname;
+    return pathname.split("/").pop() || url;
+  } catch {
+    return String(url || "").split("/").pop() || "source";
+  }
+}
+
+function formatByteCount(bytes) {
+  const count = Number(bytes) || 0;
+  if (count < 1024) return `${count} B`;
+  if (count < 1024 * 1024) return `${Math.round(count / 1024)} KB`;
+  return `${(count / 1024 / 1024).toFixed(1)} MB`;
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
